@@ -1,17 +1,17 @@
 """把题库 JSON 打包成单文件手机刷题 HTML。
 
-v3: 答题后可手动加入错题本；题卡浏览整卷跳转；不强制作答即可翻题。
+v4: 科目分区不混刷（含分科错题本）；支持单选/多选/判断；题卡跳题；可手动加入错题本。
 
 用法: python pack_plc_quiz.py <题库.json> [-o 刷题.html]
 """
-import json, os, sys, argparse
+import json, os, argparse
 
 TEMPLATE = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
-<title>PLC 选择题总复习 · 刷题</title>
+<title>题库总复习 · 刷题</title>
 <style>
 :root{--bg:#eef1f6;--card:#fff;--ink:#1c2430;--sub:#7a8699;--line:#e6eaf0;
 --ok:#0e9f6e;--okbg:#e6f7f1;--bad:#e0245e;--badbg:#fdeef3;
@@ -19,20 +19,22 @@ TEMPLATE = """<!DOCTYPE html>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 body{background:var(--bg);color:var(--ink);font:16px/1.65 -apple-system,"PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",sans-serif;padding-bottom:24px}
 .wrap{max-width:600px;margin:0 auto;padding:14px}
-.hero{background:linear-gradient(135deg,var(--main),var(--main2));border-radius:18px;padding:26px 22px;color:#fff;box-shadow:0 8px 24px rgba(59,110,246,.25);margin-bottom:14px}
+.hero{background:linear-gradient(135deg,var(--main),var(--main2));border-radius:18px;padding:26px 22px;color:#fff;box-shadow:0 8px 24px rgba(59,110,246,.25);margin-bottom:6px}
 .hero h1{font-size:22px;letter-spacing:.5px}
 .hero p{opacity:.85;font-size:13px;margin-top:6px}
 .stats{display:flex;gap:10px;margin-top:14px}
 .stats div{flex:1;background:rgba(255,255,255,.16);border-radius:12px;padding:10px 6px;text-align:center}
 .stats b{font-size:20px;display:block}
 .stats span{font-size:12px;opacity:.85}
-h2.sec{font-size:14px;color:var(--sub);margin:16px 4px 8px;font-weight:600}
+h2.sec{font-size:16px;margin:18px 4px 8px;font-weight:700}
+h2.sec small{font-weight:400;color:var(--sub);font-size:12px;margin-left:6px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.mode{background:var(--card);border:0;border-radius:14px;padding:16px 14px;font-size:16px;color:var(--ink);box-shadow:0 2px 8px rgba(28,36,48,.05);text-align:left;position:relative}
+.mode{background:var(--card);border:0;border-radius:14px;padding:15px 14px;font-size:16px;color:var(--ink);box-shadow:0 2px 8px rgba(28,36,48,.05);text-align:left}
 .mode small{display:block;color:var(--sub);font-size:12px;margin-top:2px}
-.mode.wide{grid-column:1/-1;text-align:center;font-size:17px;padding:15px}
-.mode.main{background:linear-gradient(135deg,var(--main),var(--main2));color:#fff;font-size:17px;text-align:center}
+.mode.wide{grid-column:1/-1;text-align:center}
+.mode.main{background:linear-gradient(135deg,var(--main),var(--main2));color:#fff;text-align:center}
 .mode.main small{color:rgba(255,255,255,.8)}
+.mode.wrong{color:var(--bad)}
 .danger{text-align:center;color:var(--sub);font-size:13px;margin-top:16px}
 .danger b{color:var(--bad);cursor:pointer}
 .topbar{position:sticky;top:0;z-index:9;background:rgba(238,241,246,.92);backdrop-filter:blur(8px);padding:10px 0 6px;display:none}
@@ -50,6 +52,8 @@ h2.sec{font-size:14px;color:var(--sub);margin:16px 4px 8px;font-weight:600}
 .opt:active{transform:scale(.985)}
 .opt:disabled{cursor:default}
 .opt .k{flex:none;width:30px;height:30px;border-radius:50%;background:#e8ecf3;color:var(--sub);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px}
+.opt.picked{border-color:var(--main);background:var(--pickbg)}
+.opt.picked .k{background:var(--main);color:#fff}
 .opt.right{border-color:var(--ok);background:var(--okbg)}
 .opt.right .k{background:var(--ok);color:#fff}
 .opt.wrong{border-color:var(--bad);background:var(--badbg)}
@@ -63,6 +67,7 @@ h2.sec{font-size:14px;color:var(--sub);margin:16px 4px 8px;font-weight:600}
 .tools{display:flex;gap:10px;margin-top:12px}
 .tools button{flex:1;padding:11px 0;border:1.5px solid var(--line);border-radius:12px;background:var(--card);font-size:14px;color:var(--sub)}
 .tools button.star{color:var(--bad);border-color:#f3c1d1}
+.tools button.submit{display:none;background:linear-gradient(135deg,var(--main),var(--main2));color:#fff;border:0;font-weight:600}
 .tools button:disabled{opacity:.55}
 .nav{display:flex;gap:10px;margin-top:12px}
 .nav button{flex:1;padding:14px 0;border:0;border-radius:14px;font-size:16px;font-weight:600}
@@ -90,25 +95,16 @@ h2.sec{font-size:14px;color:var(--sub);margin:16px 4px 8px;font-weight:600}
 
 <div id="home">
   <div class="hero">
-    <h1>PLC 选择题总复习</h1>
-    <p>单选 __N__ 题 · 含正确答案与错题本</p>
+    <h1>题库总复习</h1>
+    <p>单选 / 多选 / 判断 · 含正确答案与分科错题本</p>
     <div class="stats">
-      <div><b>__N__</b><span>总题数</span></div>
+      <div><b id="statN">0</b><span>总题数</span></div>
       <div><b id="statDone">0</b><span>已答过</span></div>
       <div><b id="statWrong">0</b><span>错题本</span></div>
     </div>
   </div>
-  <h2 class="sec">开始</h2>
-  <div class="grid">
-    <button class="mode main" onclick="start('all')">全部混合<small>__N__ 题连刷</small></button>
-    <button class="mode" onclick="start('rand')">随机抽题<small>从全部题随机 20</small></button>
-    <button class="mode wide" onclick="start('wrong')">错题重练<small id="wrongHint"></small></button>
-  </div>
-  <h2 class="sec">按套练习</h2>
-  <div class="grid">
-__SETBUTTONS__
-  </div>
-  <p class="danger">数据存在本机浏览器 · <b onclick="if(confirm('确定清空错题本和全部记录？')){localStorage.clear();location.reload()}">清空记录</b></p>
+  <div id="subjectArea"></div>
+  <p class="danger">数据存在本机浏览器 · 各科目独立 · <b onclick="if(confirm('确定清空全部错题本和记录？')){localStorage.clear();location.reload()}">清空记录</b></p>
 </div>
 
 <div class="topbar" id="topbar">
@@ -123,6 +119,7 @@ __SETBUTTONS__
   <div id="opts"></div>
   <div class="judge" id="judge"></div>
   <div class="tools">
+    <button class="submit" id="submitB" onclick="submitMulti()">提交判分</button>
     <button class="star" id="addWrongB" onclick="addWrong()">★ 加入错题本</button>
   </div>
   <div class="nav">
@@ -148,27 +145,67 @@ __SETBUTTONS__
 <script id="bank" type="application/json">__BANK__</script>
 <script>
 var BANK=JSON.parse(document.getElementById('bank').textContent);
-var KEY='plcquiz_all_v3';
+var KEY='quiz_subjects_v4';
 var st=JSON.parse(localStorage.getItem(KEY)||'{"wrong":{},"done":{}}');
-var sess={};   // 本轮作答记录 {qid:{k, right}}
+var sess={};   // 本轮作答记录 {qid:{k:[字母], right}}
+var QMAP={}; BANK.forEach(function(q){QMAP[q.id]=q});
 function save(){localStorage.setItem(KEY,JSON.stringify(st))}
-function wrongCount(){var n=0;for(var k in st.wrong)n+=st.wrong[k];return n}
+function wrongCount(subject){
+ var n=0;for(var id in st.wrong){var q=QMAP[id];if(q&&(!subject||q.subject===subject))n+=st.wrong[id]}
+ return n;
+}
+function subjectCount(subject){
+ var n=0;BANK.forEach(function(q){if(q.subject===subject)n++});return n;
+}
+function subjectSets(subject){
+ var seen={},out=[];BANK.forEach(function(q){if(q.subject===subject&&!seen[q.set]){seen[q.set]=1;out.push(q.set)}});return out;
+}
+function subjects(){
+ var seen={},out=[];BANK.forEach(function(q){if(!seen[q.subject]){seen[q.subject]=1;out.push(q.subject)}});return out;
+}
 function refreshStats(){
- document.getElementById('statDone').textContent=Object.keys(st.done).length;
- document.getElementById('statWrong').textContent=wrongCount();
- document.getElementById('wrongHint').textContent=wrongCount()?('当前 '+wrongCount()+' 道错题待攻克'):'错题本是空的';
+ var totW=0,doneN=Object.keys(st.done).length;
+ for(var id in st.wrong)totW+=st.wrong[id];
+ document.getElementById('statN').textContent=BANK.length;
+ document.getElementById('statDone').textContent=doneN;
+ document.getElementById('statWrong').textContent=totW;
+ renderHome();
+}
+function renderHome(){
+ var area=document.getElementById('subjectArea');area.innerHTML='';
+ subjects().forEach(function(su){
+  var h=document.createElement('h2');h.className='sec';
+  var sets=subjectSets(su);
+  h.innerHTML=su+'<small>'+subjectCount(su)+' 题 · '+sets.length+' 套</small>';
+  area.appendChild(h);
+  var g=document.createElement('div');g.className='grid';
+  function btn(cls,html,fn){var b=document.createElement('button');b.className='mode '+cls;b.innerHTML=html;b.onclick=fn;g.appendChild(b)}
+  btn('main','全部混合<small>'+subjectCount(su)+' 题连刷</small>',function(){start('all',su)});
+  btn('','随机抽题<small>本科目随机 20</small>',function(){start('rand',su)});
+  btn('wrong wide','错题重练<small id="wh_'+su+'"></small>',function(){start('wrong',su)});
+  var wh=g.querySelector('#wh_'+su),w=wrongCount(su);
+  wh.textContent=w?(w+' 道错题待攻克'):'错题本是空的';
+  sets.forEach(function(s){
+   var c=0;BANK.forEach(function(q){if(q.set===s)c++});
+   btn('',s+'<small>'+c+' 题</small>',function(){start('set:'+s)});
+  });
+  area.appendChild(g);
+ });
 }
 refreshStats();
-var list=[],cur=0,picked=null,rightN=0;
-function start(mode){
+var list=[],cur=0,picked=null,sel=[],rightN=0;
+function start(mode,subject){
  list=[];
- if(mode==='all')list=BANK.map(function(q){return q.n});
- else if(mode==='rand'){var a=BANK.map(function(q){return q.n});for(var i=a.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1));var t=a[i];a[i]=a[j];a[j]=t}list=a.slice(0,20)}
- else if(mode==='wrong'){BANK.forEach(function(q){if(st.wrong[q.id])list.push(q.n)});if(!list.length){alert('错题本是空的，先做练习');return}}
- else BANK.forEach(function(q){if(q.set===mode)list.push(q.n)});
- cur=0;picked=null;rightN=0;sess={};
+ if(mode==='all')BANK.forEach(function(q){if(q.subject===subject)list.push(q.n)});
+ else if(mode==='rand'){var a=[];BANK.forEach(function(q){if(q.subject===subject)a.push(q.n)});
+  for(var i=a.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1));var t=a[i];a[i]=a[j];a[j]=t}list=a.slice(0,20)}
+ else if(mode==='wrong'){BANK.forEach(function(q){if(st.wrong[q.id]&&q.subject===subject)list.push(q.n)});if(!list.length){alert('该科目的错题本是空的');return}}
+ else if(mode.indexOf('set:')===0){var s=mode.slice(4);BANK.forEach(function(q){if(q.set===s)list.push(q.n)})}
+ if(!list.length){alert('没有题目');return}
+ cur=0;picked=null;sel=[];rightN=0;sess={};
  document.getElementById('home').style.display='none';
  document.getElementById('done').classList.remove('show');
+ document.getElementById('overlay').classList.remove('show');
  document.getElementById('topbar').classList.add('show');
  document.getElementById('card').classList.add('show');
  render();
@@ -183,14 +220,25 @@ function goHome(){
  refreshStats();
 }
 function byN(n){return BANK[n-1]}
+function sameSet(a,b){if(!a||!b)return false;return a.slice().sort().join('')===b.slice().sort().join('')}
 function updWrongBtn(q){
  var b=document.getElementById('addWrongB');
  if(st.wrong[q.id]){b.disabled=true;b.textContent='✓ 已在错题本'}
  else{b.disabled=false;b.textContent='★ 加入错题本'}
 }
+function showJudge(q,rec){
+ document.querySelectorAll('.opt').forEach(function(b){
+  b.disabled=true;
+  if(sameSet([b.dataset.k],q.answer.split('')))b.classList.add('right');
+  if(!rec.right&&rec.k.indexOf(b.dataset.k)>=0)b.classList.add('wrong');
+ });
+ var j=document.getElementById('judge');
+ j.className='judge show '+(rec.right?'ok':'bad');
+ j.innerHTML=(rec.right?'✅ <b>答对了</b>':'❌ <b>答错了</b> · 正确答案：<b>'+(q.type==='multi'?'':'')+q.answer+'</b>')+(q.analysis?'<div class="ana">解析：'+q.analysis+'</div>':'');
+}
 function render(){
- var q=byN(list[cur]);picked=null;
- document.getElementById('qtag').textContent=q.set+' · 第 '+q.qn+' 题';
+ var q=byN(list[cur]);picked=null;sel=[];
+ document.getElementById('qtag').textContent=q.subject+' · '+q.set+' · 第 '+q.qn+' 题'+(q.type==='multi'?' [多选]':'');
  document.getElementById('qcount').textContent=(cur+1)+' / '+list.length;
  document.getElementById('stem').innerHTML=q.stem_html;
  var box=document.getElementById('opts');box.innerHTML='';
@@ -200,18 +248,13 @@ function render(){
   b.onclick=function(){pick(k,b,q)};
   box.appendChild(b);
  });
+ var sb=document.getElementById('submitB');
+ sb.style.display=q.type==='multi'?'block':'none';
  var j=document.getElementById('judge');j.className='judge';j.innerHTML='';
- // 回访已答过的题：还原判分状态
  var rec=sess[q.id];
  if(rec){
   picked='done';
-  document.querySelectorAll('.opt').forEach(function(b){
-   b.disabled=true;
-   if(b.dataset.k===q.answer)b.classList.add('right');
-   if(b.dataset.k===rec.k&&!rec.right)b.classList.add('wrong');
-  });
-  j.className='judge show '+(rec.right?'ok':'bad');
-  j.innerHTML=(rec.right?'✅ <b>答对了</b>':'❌ <b>答错了</b> · 正确答案 <b>'+q.answer+'</b>')+(q.analysis?'<div class="ana">解析：'+q.analysis+'</div>':'');
+  showJudge(q,rec);
  }
  document.getElementById('nextB').textContent=cur===list.length-1?'完成本轮':'下一题';
  document.getElementById('prevB').style.visibility=cur===0?'hidden':'visible';
@@ -221,21 +264,27 @@ function updBar(){
  var a=0;list.forEach(function(n){if(sess[byN(n).id])a++});
  document.getElementById('pfill').style.width=(100*a/list.length)+'%';
 }
+function commit(q,rec){
+ picked='done';sess[q.id]=rec;st.done[q.id]=1;
+ if(rec.right){rightN++;delete st.wrong[q.id]}else{st.wrong[q.id]=(st.wrong[q.id]||0)+1}
+ save();refreshStats();showJudge(q,rec);updWrongBtn(q);updBar();
+}
 function pick(k,btn,q){
- if(picked)return;picked='done';st.done[q.id]=1;
- var right=k===q.answer;
- sess[q.id]={k:k,right:right};
- if(right){rightN++;delete st.wrong[q.id]}else{st.wrong[q.id]=(st.wrong[q.id]||0)+1}
- save();refreshStats();
- document.querySelectorAll('.opt').forEach(function(b){
-  b.disabled=true;
-  if(b.dataset.k===q.answer)b.classList.add('right');
-  if(b.dataset.k===k&&!right)b.classList.add('wrong');
- });
- var j=document.getElementById('judge');
- j.className='judge show '+(right?'ok':'bad');
- j.innerHTML=(right?'✅ <b>答对了</b>':'❌ <b>答错了</b> · 正确答案 <b>'+q.answer+'</b>')+(q.analysis?'<div class="ana">解析：'+q.analysis+'</div>':'');
- updWrongBtn(q);updBar();
+ if(picked)return;
+ if(q.type==='multi'){
+  var i=sel.indexOf(k);
+  if(i>=0){sel.splice(i,1);btn.classList.remove('picked')}
+  else{sel.push(k);btn.classList.add('picked')}
+  return;
+ }
+ var rec={k:[k],right:k===q.answer};
+ commit(q,rec);
+}
+function submitMulti(){
+ var q=byN(list[cur]);
+ if(!sel.length){alert('先勾选至少一个选项');return}
+ var rec={k:sel.slice(),right:sameSet(sel,q.answer.split(''))};
+ commit(q,rec);
 }
 function addWrong(){
  var q=byN(list[cur]);
@@ -287,14 +336,8 @@ def main():
     ap.add_argument("bank", help="题库 JSON 路径")
     ap.add_argument("-o", "--out", default="选择题刷题.html")
     args = ap.parse_args()
-
     bank = json.load(open(args.bank, encoding="utf-8"))
-    sets = sorted({q["set"] for q in bank})
-    set_buttons = "\n".join(
-        '<button class="mode" onclick="start(\'%s\')">%s</button>' % (s, s) for s in sets)
-    html = (TEMPLATE.replace("__BANK__", json.dumps(bank, ensure_ascii=False, separators=(",", ":")))
-            .replace("__N__", str(len(bank)))
-            .replace("__SETBUTTONS__", set_buttons))
+    html = TEMPLATE.replace("__BANK__", json.dumps(bank, ensure_ascii=False, separators=(",", ":")))
     open(args.out, "w", encoding="utf-8").write(html)
     print("输出:", args.out, "大小: %.2f MB" % (os.path.getsize(args.out) / 1048576))
 
