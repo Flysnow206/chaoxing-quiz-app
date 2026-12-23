@@ -1,5 +1,6 @@
-# -*- coding: utf-8 -*-
 """把题库 JSON 打包成单文件手机刷题 HTML。
+
+v3: 答题后可手动加入错题本；题卡浏览整卷跳转；不强制作答即可翻题。
 
 用法: python pack_plc_quiz.py <题库.json> [-o 刷题.html]
 """
@@ -10,7 +11,7 @@ TEMPLATE = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
-<title>选择题总复习 · 刷题</title>
+<title>PLC 选择题总复习 · 刷题</title>
 <style>
 :root{--bg:#eef1f6;--card:#fff;--ink:#1c2430;--sub:#7a8699;--line:#e6eaf0;
 --ok:#0e9f6e;--okbg:#e6f7f1;--bad:#e0245e;--badbg:#fdeef3;
@@ -36,7 +37,7 @@ h2.sec{font-size:14px;color:var(--sub);margin:16px 4px 8px;font-weight:600}
 .danger b{color:var(--bad);cursor:pointer}
 .topbar{position:sticky;top:0;z-index:9;background:rgba(238,241,246,.92);backdrop-filter:blur(8px);padding:10px 0 6px;display:none}
 .topbar.show{display:flex}
-.topbar button{background:var(--card);border:0;border-radius:10px;padding:8px 14px;font-size:14px;color:var(--ink);box-shadow:0 1px 4px rgba(28,36,48,.08)}
+.topbar button{background:var(--card);border:0;border-radius:10px;padding:8px 14px;font-size:14px;color:var(--ink);box-shadow:0 1px 4px rgba(28,36,48,.08);white-space:nowrap}
 .pbar{flex:1;margin:0 10px;background:#dfe4ec;border-radius:99px;height:8px;overflow:hidden;align-self:center}
 .pbar i{display:block;height:100%;background:linear-gradient(90deg,var(--main),var(--main2));border-radius:99px;transition:width .25s}
 .card{background:var(--card);border-radius:18px;padding:20px 18px;box-shadow:0 2px 12px rgba(28,36,48,.06);display:none}
@@ -59,7 +60,11 @@ h2.sec{font-size:14px;color:var(--sub);margin:16px 4px 8px;font-weight:600}
 .judge.ok{background:var(--okbg);color:var(--ok)}
 .judge b{font-size:16px}
 .ana{margin-top:8px;color:var(--sub);font-size:14px;white-space:pre-wrap}
-.nav{display:flex;gap:10px;margin-top:16px}
+.tools{display:flex;gap:10px;margin-top:12px}
+.tools button{flex:1;padding:11px 0;border:1.5px solid var(--line);border-radius:12px;background:var(--card);font-size:14px;color:var(--sub)}
+.tools button.star{color:var(--bad);border-color:#f3c1d1}
+.tools button:disabled{opacity:.55}
+.nav{display:flex;gap:10px;margin-top:12px}
 .nav button{flex:1;padding:14px 0;border:0;border-radius:14px;font-size:16px;font-weight:600}
 .nav .next{background:linear-gradient(135deg,var(--main),var(--main2));color:#fff;box-shadow:0 4px 12px rgba(59,110,246,.3)}
 .nav .ghost{background:#e8ecf3;color:var(--ink)}
@@ -68,6 +73,16 @@ h2.sec{font-size:14px;color:var(--sub);margin:16px 4px 8px;font-weight:600}
 #done .big{font-size:26px;font-weight:700;margin-top:10px}
 #done .meta{margin-top:6px}
 #done .nav{margin-top:24px}
+.overlay{position:fixed;inset:0;background:rgba(28,36,48,.45);z-index:30;display:none;align-items:center;justify-content:center;padding:18px}
+.overlay.show{display:flex}
+.sheet{background:var(--card);border-radius:16px;width:100%;max-width:520px;max-height:75vh;overflow:auto;padding:16px}
+.sheet h3{font-size:16px;margin-bottom:12px}
+.sheet .g{display:grid;grid-template-columns:repeat(auto-fill,minmax(48px,1fr));gap:8px}
+.gnum{height:44px;border-radius:10px;border:1.5px solid var(--line);background:#f8f9fc;font-size:15px;color:var(--sub)}
+.gnum.r{background:var(--okbg);border-color:var(--ok);color:var(--ok)}
+.gnum.w{background:var(--badbg);border-color:var(--bad);color:var(--bad)}
+.gnum.cur{box-shadow:0 0 0 2px var(--main)}
+.sheet .close{width:100%;margin-top:14px;padding:12px 0;border:0;border-radius:12px;background:#e8ecf3;color:var(--ink);font-size:15px}
 </style>
 </head>
 <body>
@@ -75,8 +90,8 @@ h2.sec{font-size:14px;color:var(--sub);margin:16px 4px 8px;font-weight:600}
 
 <div id="home">
   <div class="hero">
-    <h1>选择题总复习</h1>
-    <p>含正确答案与错题本 · 数据仅存本机</p>
+    <h1>PLC 选择题总复习</h1>
+    <p>单选 __N__ 题 · 含正确答案与错题本</p>
     <div class="stats">
       <div><b>__N__</b><span>总题数</span></div>
       <div><b id="statDone">0</b><span>已答过</span></div>
@@ -98,6 +113,7 @@ __SETBUTTONS__
 
 <div class="topbar" id="topbar">
   <button onclick="goHome()">← 返回</button>
+  <button onclick="showGrid()">题卡</button>
   <div class="pbar"><i id="pfill" style="width:0%"></i></div>
 </div>
 
@@ -106,6 +122,9 @@ __SETBUTTONS__
   <div class="stem" id="stem"></div>
   <div id="opts"></div>
   <div class="judge" id="judge"></div>
+  <div class="tools">
+    <button class="star" id="addWrongB" onclick="addWrong()">★ 加入错题本</button>
+  </div>
   <div class="nav">
     <button class="ghost" id="prevB" onclick="prev()">上一题</button>
     <button class="next" id="nextB" onclick="next()">下一题</button>
@@ -117,11 +136,21 @@ __SETBUTTONS__
 </div>
 
 </div>
+
+<div class="overlay" id="overlay" onclick="if(event.target===this)closeGrid()">
+  <div class="sheet">
+    <h3>浏览整卷（绿=答对 红=答错 灰=未答）</h3>
+    <div class="g" id="gridBox"></div>
+    <button class="close" onclick="closeGrid()">关闭</button>
+  </div>
+</div>
+
 <script id="bank" type="application/json">__BANK__</script>
 <script>
 var BANK=JSON.parse(document.getElementById('bank').textContent);
-var KEY='quiz_'+location.pathname.split('/').pop().replace(/\\W/g,'');
+var KEY='plcquiz_all_v3';
 var st=JSON.parse(localStorage.getItem(KEY)||'{"wrong":{},"done":{}}');
+var sess={};   // 本轮作答记录 {qid:{k, right}}
 function save(){localStorage.setItem(KEY,JSON.stringify(st))}
 function wrongCount(){var n=0;for(var k in st.wrong)n+=st.wrong[k];return n}
 function refreshStats(){
@@ -137,7 +166,7 @@ function start(mode){
  else if(mode==='rand'){var a=BANK.map(function(q){return q.n});for(var i=a.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1));var t=a[i];a[i]=a[j];a[j]=t}list=a.slice(0,20)}
  else if(mode==='wrong'){BANK.forEach(function(q){if(st.wrong[q.id])list.push(q.n)});if(!list.length){alert('错题本是空的，先做练习');return}}
  else BANK.forEach(function(q){if(q.set===mode)list.push(q.n)});
- cur=0;picked=null;rightN=0;
+ cur=0;picked=null;rightN=0;sess={};
  document.getElementById('home').style.display='none';
  document.getElementById('done').classList.remove('show');
  document.getElementById('topbar').classList.add('show');
@@ -145,14 +174,20 @@ function start(mode){
  render();
 }
 function goHome(){
- if(picked===null&&cur>0&&!confirm('本轮还没答完，确定返回主页？'))return;
+ if(!confirm('返回主页？本轮进度（含临时作答记录）将丢失'))return;
  document.getElementById('card').classList.remove('show');
  document.getElementById('topbar').classList.remove('show');
  document.getElementById('done').classList.remove('show');
+ document.getElementById('overlay').classList.remove('show');
  document.getElementById('home').style.display='block';
  refreshStats();
 }
 function byN(n){return BANK[n-1]}
+function updWrongBtn(q){
+ var b=document.getElementById('addWrongB');
+ if(st.wrong[q.id]){b.disabled=true;b.textContent='✓ 已在错题本'}
+ else{b.disabled=false;b.textContent='★ 加入错题本'}
+}
 function render(){
  var q=byN(list[cur]);picked=null;
  document.getElementById('qtag').textContent=q.set+' · 第 '+q.qn+' 题';
@@ -166,18 +201,32 @@ function render(){
   box.appendChild(b);
  });
  var j=document.getElementById('judge');j.className='judge';j.innerHTML='';
+ // 回访已答过的题：还原判分状态
+ var rec=sess[q.id];
+ if(rec){
+  picked='done';
+  document.querySelectorAll('.opt').forEach(function(b){
+   b.disabled=true;
+   if(b.dataset.k===q.answer)b.classList.add('right');
+   if(b.dataset.k===rec.k&&!rec.right)b.classList.add('wrong');
+  });
+  j.className='judge show '+(rec.right?'ok':'bad');
+  j.innerHTML=(rec.right?'✅ <b>答对了</b>':'❌ <b>答错了</b> · 正确答案 <b>'+q.answer+'</b>')+(q.analysis?'<div class="ana">解析：'+q.analysis+'</div>':'');
+ }
  document.getElementById('nextB').textContent=cur===list.length-1?'完成本轮':'下一题';
  document.getElementById('prevB').style.visibility=cur===0?'hidden':'visible';
- updBar();
+ updWrongBtn(q);updBar();
 }
 function updBar(){
- document.getElementById('pfill').style.width=(100*(cur+(picked?1:0))/list.length)+'%';
+ var a=0;list.forEach(function(n){if(sess[byN(n).id])a++});
+ document.getElementById('pfill').style.width=(100*a/list.length)+'%';
 }
 function pick(k,btn,q){
- if(picked)return;picked=k;st.done[q.id]=1;
+ if(picked)return;picked='done';st.done[q.id]=1;
  var right=k===q.answer;
+ sess[q.id]={k:k,right:right};
  if(right){rightN++;delete st.wrong[q.id]}else{st.wrong[q.id]=(st.wrong[q.id]||0)+1}
- save();
+ save();refreshStats();
  document.querySelectorAll('.opt').forEach(function(b){
   b.disabled=true;
   if(b.dataset.k===q.answer)b.classList.add('right');
@@ -186,23 +235,46 @@ function pick(k,btn,q){
  var j=document.getElementById('judge');
  j.className='judge show '+(right?'ok':'bad');
  j.innerHTML=(right?'✅ <b>答对了</b>':'❌ <b>答错了</b> · 正确答案 <b>'+q.answer+'</b>')+(q.analysis?'<div class="ana">解析：'+q.analysis+'</div>':'');
- updBar();
+ updWrongBtn(q);updBar();
 }
+function addWrong(){
+ var q=byN(list[cur]);
+ st.wrong[q.id]=(st.wrong[q.id]||0)+1;
+ save();refreshStats();updWrongBtn(q);
+}
+function showGrid(){
+ var box=document.getElementById('gridBox');box.innerHTML='';
+ list.forEach(function(n,i){
+  var q=byN(n),rec=sess[q.id];
+  var b=document.createElement('button');b.className='gnum';
+  if(rec)b.classList.add(rec.right?'r':'w');
+  if(i===cur)b.classList.add('cur');
+  b.textContent=q.qn;
+  b.onclick=function(){cur=i;closeGrid();render()};
+  box.appendChild(b);
+ });
+ document.getElementById('overlay').classList.add('show');
+}
+function closeGrid(){document.getElementById('overlay').classList.remove('show')}
 function next(){
- if(picked===null){alert('先选一个答案');return}
- if(cur===list.length-1){finish();return}
+ if(cur===list.length-1){
+  var un=0;list.forEach(function(n){if(!sess[byN(n).id])un++});
+  if(un>0&&!confirm('还有 '+un+' 题未作答，确定完成本轮？'))return;
+  finish();return;
+ }
  cur++;render();
 }
 function prev(){if(cur>0){cur--;render()}}
 function finish(){
  document.getElementById('card').classList.remove('show');
  document.getElementById('topbar').classList.remove('show');
+ var ansN=list.filter(function(n){return sess[byN(n).id]}).length;
  var d=document.getElementById('done');d.classList.add('show');
- var acc=Math.round(100*rightN/list.length);
+ var acc=ansN?Math.round(100*rightN/ansN):0;
  document.getElementById('doneInner').innerHTML=
   '<div class="emoji">'+(acc>=90?'🏆':acc>=70?'👍':'💪')+'</div>'+
-  '<div class="big">答对 '+rightN+' / '+list.length+'</div>'+
-  '<div class="meta">正确率 '+acc+'% · 答错的已进错题本</div>'+
+  '<div class="big">答对 '+rightN+' / '+ansN+'</div>'+
+  '<div class="meta">本轮 '+list.length+' 题，已作答 '+ansN+' 题，正确率 '+acc+'%'+(ansN<list.length?' · 未作答的已跳过':'')+'</div>'+
   '<div class="nav"><button class="next" onclick="goHome()">返回主页</button></div>';
 }
 </script>
