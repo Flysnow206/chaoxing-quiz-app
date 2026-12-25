@@ -1,39 +1,50 @@
-"""把题库 JSON 打包成单文件手机刷题 HTML。
+# -*- coding: utf-8 -*-
+"""把题库 JSON 打包成单文件手机刷题 HTML。纯标准库。
 
-v4: 科目分区不混刷（含分科错题本）；支持单选/多选/判断；题卡跳题；可手动加入错题本。
+支持题型：单选（点选即判）、多选（勾选+提交判分）、判断（点选即判）、
+简答/填空/计算类（浏览卡，点开看参考答案，不计分）。
+
+功能：顺序/随机练习（防重复）、分套练习、错题本（自动收录+手动加入）、
+题卡跳题、进度统计。数据存浏览器 localStorage，按科目名隔离。
 
 用法: python pack_plc_quiz.py <题库.json> [-o 刷题.html]
 """
-import json, os, argparse
+import json, os, re, argparse
+
+# 开源版无内置形象包：表情用 emoji，首页头像用透明占位图
+GIF = "data:image/gif;base64,R0lGODlhAQABAAAAACw="
+SAD_EMOJI = ["\U0001f622", "\U0001f4a7", "\U0001f4aa"]
+HAPPY_EMOJI = ["\U0001f389", "\U0001f604", "\u2728"]
 
 TEMPLATE = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
-<title>题库总复习 · 刷题</title>
+<title>__SUBJECT__ · 刷题</title>
 <style>
 :root{--bg:#eef1f6;--card:#fff;--ink:#1c2430;--sub:#7a8699;--line:#e6eaf0;
 --ok:#0e9f6e;--okbg:#e6f7f1;--bad:#e0245e;--badbg:#fdeef3;
---main:#3b6ef6;--main2:#5b8cff;--pickbg:#eef3ff}
+--main:#3b6ef6;--main2:#5b8cff;--pickbg:#eef3ff;--inkbtn:#26262e;--mark:#2b46ff}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 body{background:var(--bg);color:var(--ink);font:16px/1.65 -apple-system,"PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",sans-serif;padding-bottom:24px}
 .wrap{max-width:600px;margin:0 auto;padding:14px}
-.hero{background:linear-gradient(135deg,var(--main),var(--main2));border-radius:18px;padding:26px 22px;color:#fff;box-shadow:0 8px 24px rgba(59,110,246,.25);margin-bottom:6px}
-.hero h1{font-size:22px;letter-spacing:.5px}
-.hero p{opacity:.85;font-size:13px;margin-top:6px}
+.hero{background:linear-gradient(135deg,#fff8f5,#ffeae5);border:1px solid #f6ddd6;border-radius:18px;padding:20px;color:#3a2f2b;box-shadow:0 6px 20px rgba(192,71,85,.10);margin-bottom:6px;display:flex;gap:14px;align-items:stretch}
+.hero .htxt{flex:1;min-width:0}
+.hero .himg{width:112px;max-height:180px;object-fit:cover;border-radius:14px;flex:none;align-self:center;box-shadow:0 4px 14px rgba(58,47,43,.15)}
+.hero h1{font-size:21px;letter-spacing:.5px}
+.hero p{opacity:.75;font-size:13px;margin-top:6px}
 .stats{display:flex;gap:10px;margin-top:14px}
-.stats div{flex:1;background:rgba(255,255,255,.16);border-radius:12px;padding:10px 6px;text-align:center}
-.stats b{font-size:20px;display:block}
-.stats span{font-size:12px;opacity:.85}
+.stats div{flex:1;background:rgba(192,71,85,.08);border-radius:12px;padding:10px 6px;text-align:center}
+.stats b{font-size:20px;display:block;color:#c04755}
+.stats span{font-size:12px;opacity:.7}
 h2.sec{font-size:16px;margin:18px 4px 8px;font-weight:700}
-h2.sec small{font-weight:400;color:var(--sub);font-size:12px;margin-left:6px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.mode{background:var(--card);border:0;border-radius:14px;padding:15px 14px;font-size:16px;color:var(--ink);box-shadow:0 2px 8px rgba(28,36,48,.05);text-align:left}
-.mode small{display:block;color:var(--sub);font-size:12px;margin-top:2px}
+.mode{background:linear-gradient(135deg,#fff8f5,#ffeae5);border:1px solid #f6ddd6;border-radius:14px;padding:15px 14px;font-size:16px;color:#3a2f2b;box-shadow:0 3px 10px rgba(192,71,85,.08);text-align:left}
+.mode small{display:block;color:#a88d86;font-size:12px;margin-top:2px}
 .mode.wide{grid-column:1/-1;text-align:center}
-.mode.main{background:linear-gradient(135deg,var(--main),var(--main2));color:#fff;text-align:center}
-.mode.main small{color:rgba(255,255,255,.8)}
+.mode.main{background:linear-gradient(135deg,#fff8f5,#ffeae5);border-color:#e8c4c0;color:#c04755;font-weight:700;text-align:center;box-shadow:0 3px 10px rgba(192,71,85,.12)}
+.mode.main small{color:#a88d86}
 .mode.wrong{color:var(--bad)}
 .danger{text-align:center;color:var(--sub);font-size:13px;margin-top:16px}
 .danger b{color:var(--bad);cursor:pointer}
@@ -73,9 +84,11 @@ h2.sec small{font-weight:400;color:var(--sub);font-size:12px;margin-left:6px}
 .nav button{flex:1;padding:14px 0;border:0;border-radius:14px;font-size:16px;font-weight:600}
 .nav .next{background:linear-gradient(135deg,var(--main),var(--main2));color:#fff;box-shadow:0 4px 12px rgba(59,110,246,.3)}
 .nav .ghost{background:#e8ecf3;color:var(--ink)}
+.nav .ink{background:rgba(255,255,255,.55);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,.75);color:#3a2f2b;font-weight:600;box-shadow:0 4px 14px rgba(58,47,43,.10)}
 #done{text-align:center;padding:36px 18px}
-#done .emoji{font-size:52px}
-#done .big{font-size:26px;font-weight:700;margin-top:10px}
+#done .dmascot{width:150px;height:150px;object-fit:contain;margin:0 auto;display:block}
+#done .big{font-size:22px;font-weight:700;margin-top:8px}
+#done .score{font-size:26px;font-weight:800;color:var(--main);margin-top:4px}
 #done .meta{margin-top:6px}
 #done .nav{margin-top:24px}
 .overlay{position:fixed;inset:0;background:rgba(28,36,48,.45);z-index:30;display:none;align-items:center;justify-content:center;padding:18px}
@@ -87,6 +100,8 @@ h2.sec small{font-weight:400;color:var(--sub);font-size:12px;margin-left:6px}
 .gnum.r{background:var(--okbg);border-color:var(--ok);color:var(--ok)}
 .gnum.w{background:var(--badbg);border-color:var(--bad);color:var(--bad)}
 .gnum.cur{box-shadow:0 0 0 2px var(--main)}
+.gnum.s{background:#eef3ff;border-color:#b9ccf6;color:var(--main)}
+.judge.ans{background:#f1f3f9;color:var(--ink)}
 .sheet .close{width:100%;margin-top:14px;padding:12px 0;border:0;border-radius:12px;background:#e8ecf3;color:var(--ink);font-size:15px}
 </style>
 </head>
@@ -95,16 +110,26 @@ h2.sec small{font-weight:400;color:var(--sub);font-size:12px;margin-left:6px}
 
 <div id="home">
   <div class="hero">
-    <h1>题库总复习</h1>
-    <p>单选 / 多选 / 判断 · 含正确答案与分科错题本</p>
-    <div class="stats">
-      <div><b id="statN">0</b><span>总题数</span></div>
-      <div><b id="statDone">0</b><span>已答过</span></div>
-      <div><b id="statWrong">0</b><span>错题本</span></div>
+    <div class="htxt">
+      <h1>__SUBJECT__ · 刷题</h1>
+      <p>单选 / 多选 / 判断 · 简答题看答案 · 含错题本</p>
+      <div class="stats">
+        <div><b>__N__</b><span>总题数</span></div>
+        <div><b id="statDone">0</b><span>已答过</span></div>
+        <div><b id="statWrong">0</b><span>错题本</span></div>
+      </div>
     </div>
+    <img class="himg" src="__M_HOME__" alt="">
   </div>
-  <div id="subjectArea"></div>
-  <p class="danger">数据存在本机浏览器 · 各科目独立 · <b onclick="if(confirm('确定清空全部错题本和记录？')){localStorage.clear();location.reload()}">清空记录</b></p>
+  <h2 class="sec">开始</h2>
+  <div class="grid">
+    <button class="mode main" onclick="start('all')">全部混合<small>__N__ 题连刷</small></button>
+    <button class="mode" onclick="start('rand')">随机抽题<small>随机 20</small></button>
+    <button class="mode wide wrong" onclick="start('wrong')">错题重练<small id="wrongHint"></small></button>
+  </div>
+  <h2 class="sec">按套练习</h2>
+  <div class="grid" id="setArea"></div>
+  <p class="danger">数据存在本机浏览器 · <b onclick="if(confirm('确定清空错题本和全部记录？')){localStorage.clear();location.reload()}">清空记录</b></p>
 </div>
 
 <div class="topbar" id="topbar">
@@ -120,6 +145,7 @@ h2.sec small{font-weight:400;color:var(--sub);font-size:12px;margin-left:6px}
   <div class="judge" id="judge"></div>
   <div class="tools">
     <button class="submit" id="submitB" onclick="submitMulti()">提交判分</button>
+    <button class="submit" id="ansB" onclick="toggleAns()">查看参考答案</button>
     <button class="star" id="addWrongB" onclick="addWrong()">★ 加入错题本</button>
   </div>
   <div class="nav">
@@ -136,7 +162,7 @@ h2.sec small{font-weight:400;color:var(--sub);font-size:12px;margin-left:6px}
 
 <div class="overlay" id="overlay" onclick="if(event.target===this)closeGrid()">
   <div class="sheet">
-    <h3>浏览整卷（绿=答对 红=答错 灰=未答）</h3>
+    <h3>浏览整卷（绿=答对 红=答错 灰=未答 蓝=简答）</h3>
     <div class="g" id="gridBox"></div>
     <button class="close" onclick="closeGrid()">关闭</button>
   </div>
@@ -145,61 +171,45 @@ h2.sec small{font-weight:400;color:var(--sub);font-size:12px;margin-left:6px}
 <script id="bank" type="application/json">__BANK__</script>
 <script>
 var BANK=JSON.parse(document.getElementById('bank').textContent);
-var KEY='quiz_subjects_v4';
+var KEY='quiz___SUBJECT___v1';
 var st=JSON.parse(localStorage.getItem(KEY)||'{"wrong":{},"done":{}}');
-var sess={};   // 本轮作答记录 {qid:{k:[字母], right}}
-var QMAP={}; BANK.forEach(function(q){QMAP[q.id]=q});
+var sess={};
+var SETS=[];(function(){var seen={};BANK.forEach(function(q){if(!seen[q.set]){seen[q.set]=1;SETS.push(q.set)}})})();
 function save(){localStorage.setItem(KEY,JSON.stringify(st))}
-function wrongCount(subject){
- var n=0;for(var id in st.wrong){var q=QMAP[id];if(q&&(!subject||q.subject===subject))n+=st.wrong[id]}
- return n;
-}
-function subjectCount(subject){
- var n=0;BANK.forEach(function(q){if(q.subject===subject)n++});return n;
-}
-function subjectSets(subject){
- var seen={},out=[];BANK.forEach(function(q){if(q.subject===subject&&!seen[q.set]){seen[q.set]=1;out.push(q.set)}});return out;
-}
-function subjects(){
- var seen={},out=[];BANK.forEach(function(q){if(!seen[q.subject]){seen[q.subject]=1;out.push(q.subject)}});return out;
-}
+function wrongCount(){var n=0;for(var k in st.wrong)n+=st.wrong[k];return n}
 function refreshStats(){
- var totW=0,doneN=Object.keys(st.done).length;
- for(var id in st.wrong)totW+=st.wrong[id];
- document.getElementById('statN').textContent=BANK.length;
- document.getElementById('statDone').textContent=doneN;
- document.getElementById('statWrong').textContent=totW;
- renderHome();
-}
-function renderHome(){
- var area=document.getElementById('subjectArea');area.innerHTML='';
- subjects().forEach(function(su){
-  var h=document.createElement('h2');h.className='sec';
-  var sets=subjectSets(su);
-  h.innerHTML=su+'<small>'+subjectCount(su)+' 题 · '+sets.length+' 套</small>';
-  area.appendChild(h);
-  var g=document.createElement('div');g.className='grid';
-  function btn(cls,html,fn){var b=document.createElement('button');b.className='mode '+cls;b.innerHTML=html;b.onclick=fn;g.appendChild(b)}
-  btn('main','全部混合<small>'+subjectCount(su)+' 题连刷</small>',function(){start('all',su)});
-  btn('','随机抽题<small>本科目随机 20</small>',function(){start('rand',su)});
-  btn('wrong wide','错题重练<small id="wh_'+su+'"></small>',function(){start('wrong',su)});
-  var wh=g.querySelector('#wh_'+su),w=wrongCount(su);
-  wh.textContent=w?(w+' 道错题待攻克'):'错题本是空的';
-  sets.forEach(function(s){
-   var c=0;BANK.forEach(function(q){if(q.set===s)c++});
-   btn('',s+'<small>'+c+' 题</small>',function(){start('set:'+s)});
-  });
-  area.appendChild(g);
+ document.getElementById('statDone').textContent=Object.keys(st.done).length;
+ document.getElementById('statWrong').textContent=wrongCount();
+ document.getElementById('wrongHint').textContent=wrongCount()?(wrongCount()+' 道错题待攻克'):'错题本是空的';
+ var area=document.getElementById('setArea');area.innerHTML='';
+ SETS.forEach(function(s){
+  var c=0;BANK.forEach(function(q){if(q.set===s)c++});
+  var b=document.createElement('button');b.className='mode';
+  b.innerHTML=s+'<small>'+c+' 题</small>';
+  b.onclick=function(){start('set:'+s)};
+  area.appendChild(b);
  });
 }
 refreshStats();
 var list=[],cur=0,picked=null,sel=[],rightN=0;
-function start(mode,subject){
+var RKEY=KEY+':recent';
+function shuffle(a){for(var i=a.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1));var t=a[i];a[i]=a[j];a[j]=t}return a}
+function start(mode){
  list=[];
- if(mode==='all')BANK.forEach(function(q){if(q.subject===subject)list.push(q.n)});
- else if(mode==='rand'){var a=[];BANK.forEach(function(q){if(q.subject===subject)a.push(q.n)});
-  for(var i=a.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1));var t=a[i];a[i]=a[j];a[j]=t}list=a.slice(0,20)}
- else if(mode==='wrong'){BANK.forEach(function(q){if(st.wrong[q.id]&&q.subject===subject)list.push(q.n)});if(!list.length){alert('该科目的错题本是空的');return}}
+ if(mode==='all')list=BANK.map(function(q){return q.n});
+ else if(mode==='rand'){
+  var pool=BANK.filter(function(q){return q.type!=='short'}).map(function(q){return q.n});
+  var recent=JSON.parse(localStorage.getItem(RKEY)||'[]');
+  var fresh=shuffle(pool.filter(function(n){return recent.indexOf(n)<0}));
+  list=fresh.slice(0,20);
+  if(list.length<20){
+   var rest=shuffle(pool.filter(function(n){return list.indexOf(n)<0}));
+   list=list.concat(rest.slice(0,20-list.length));
+  }
+  localStorage.setItem(RKEY,JSON.stringify(list.concat(recent).slice(0,Math.min(120,Math.floor(pool.length/2)))));
+  shuffle(list);
+ }
+ else if(mode==='wrong'){BANK.forEach(function(q){if(st.wrong[q.id])list.push(q.n)});if(!list.length){alert('错题本是空的');return}}
  else if(mode.indexOf('set:')===0){var s=mode.slice(4);BANK.forEach(function(q){if(q.set===s)list.push(q.n)})}
  if(!list.length){alert('没有题目');return}
  cur=0;picked=null;sel=[];rightN=0;sess={};
@@ -234,11 +244,12 @@ function showJudge(q,rec){
  });
  var j=document.getElementById('judge');
  j.className='judge show '+(rec.right?'ok':'bad');
- j.innerHTML=(rec.right?'✅ <b>答对了</b>':'❌ <b>答错了</b> · 正确答案：<b>'+(q.type==='multi'?'':'')+q.answer+'</b>')+(q.analysis?'<div class="ana">解析：'+q.analysis+'</div>':'');
+ j.innerHTML=(rec.right?'✅ <b>答对了</b>':'❌ <b>答错了</b> · 正确答案：<b>'+q.answer+'</b>')+(q.analysis?'<div class="ana">解析：'+q.analysis+'</div>':'');
 }
 function render(){
  var q=byN(list[cur]);picked=null;sel=[];
- document.getElementById('qtag').textContent=q.subject+' · '+q.set+' · 第 '+q.qn+' 题'+(q.type==='multi'?' [多选]':'');
+ var typeTag=q.type==='multi'?' [多选]':q.type==='short'?' ['+(q.tlab||'简答')+']':'';
+ document.getElementById('qtag').textContent=q.set+' · 第 '+q.qn+' 题'+typeTag;
  document.getElementById('qcount').textContent=(cur+1)+' / '+list.length;
  document.getElementById('stem').innerHTML=q.stem_html;
  var box=document.getElementById('opts');box.innerHTML='';
@@ -248,21 +259,27 @@ function render(){
   b.onclick=function(){pick(k,b,q)};
   box.appendChild(b);
  });
- var sb=document.getElementById('submitB');
- sb.style.display=q.type==='multi'?'block':'none';
+ var isShort=q.type==='short';
+ document.getElementById('submitB').style.display=q.type==='multi'?'block':'none';
+ document.getElementById('ansB').style.display=isShort?'block':'none';
+ document.getElementById('addWrongB').style.display=isShort?'none':'block';
  var j=document.getElementById('judge');j.className='judge';j.innerHTML='';
  var rec=sess[q.id];
- if(rec){
-  picked='done';
-  showJudge(q,rec);
- }
+ if(rec){picked='done';showJudge(q,rec)}
  document.getElementById('nextB').textContent=cur===list.length-1?'完成本轮':'下一题';
  document.getElementById('prevB').style.visibility=cur===0?'hidden':'visible';
- updWrongBtn(q);updBar();
+ if(!isShort)updWrongBtn(q);updBar();
+}
+function toggleAns(){
+ var q=byN(list[cur]),j=document.getElementById('judge'),b=document.getElementById('ansB');
+ if(j.classList.contains('show')){j.className='judge';j.innerHTML='';b.textContent='查看参考答案';return}
+ j.className='judge show ans';
+ j.innerHTML='<b>参考答案</b>'+(q.answer?'<div class="ana" style="color:var(--ink)">'+q.answer+'</div>':'<div class="ana" style="color:var(--ink)">（页面未提供参考答案）</div>')+(q.analysis?'<div class="ana">解析：'+q.analysis+'</div>':'');
+ b.textContent='收起答案';
 }
 function updBar(){
- var a=0;list.forEach(function(n){if(sess[byN(n).id])a++});
- document.getElementById('pfill').style.width=(100*a/list.length)+'%';
+ var a=0,tot=0;list.forEach(function(n){var q=byN(n);if(q.type==='short')return;tot++;if(sess[q.id])a++});
+ document.getElementById('pfill').style.width=(tot?100*a/tot:100)+'%';
 }
 function commit(q,rec){
  picked='done';sess[q.id]=rec;st.done[q.id]=1;
@@ -277,14 +294,12 @@ function pick(k,btn,q){
   else{sel.push(k);btn.classList.add('picked')}
   return;
  }
- var rec={k:[k],right:k===q.answer};
- commit(q,rec);
+ commit(q,{k:[k],right:k===q.answer});
 }
 function submitMulti(){
  var q=byN(list[cur]);
  if(!sel.length){alert('先勾选至少一个选项');return}
- var rec={k:sel.slice(),right:sameSet(sel,q.answer.split(''))};
- commit(q,rec);
+ commit(q,{k:sel.slice(),right:sameSet(sel,q.answer.split(''))});
 }
 function addWrong(){
  var q=byN(list[cur]);
@@ -296,7 +311,8 @@ function showGrid(){
  list.forEach(function(n,i){
   var q=byN(n),rec=sess[q.id];
   var b=document.createElement('button');b.className='gnum';
-  if(rec)b.classList.add(rec.right?'r':'w');
+  if(q.type==='short')b.classList.add('s');
+  else if(rec)b.classList.add(rec.right?'r':'w');
   if(i===cur)b.classList.add('cur');
   b.textContent=q.qn;
   b.onclick=function(){cur=i;closeGrid();render()};
@@ -307,7 +323,7 @@ function showGrid(){
 function closeGrid(){document.getElementById('overlay').classList.remove('show')}
 function next(){
  if(cur===list.length-1){
-  var un=0;list.forEach(function(n){if(!sess[byN(n).id])un++});
+  var un=0;list.forEach(function(n){var q=byN(n);if(q.type==='short')return;if(!sess[q.id])un++});
   if(un>0&&!confirm('还有 '+un+' 题未作答，确定完成本轮？'))return;
   finish();return;
  }
@@ -317,14 +333,20 @@ function prev(){if(cur>0){cur--;render()}}
 function finish(){
  document.getElementById('card').classList.remove('show');
  document.getElementById('topbar').classList.remove('show');
- var ansN=list.filter(function(n){return sess[byN(n).id]}).length;
+ var shortN=0,ansN=0;
+ list.forEach(function(n){var q=byN(n);if(q.type==='short'){shortN++;return}if(sess[q.id])ansN++});
  var d=document.getElementById('done');d.classList.add('show');
  var acc=ansN?Math.round(100*rightN/ansN):0;
+ var SAD=__M_SAD__,HAPPY=__M_HAPPY__;
+ var face=acc>=70
+  ?{img:HAPPY[Math.floor(Math.random()*HAPPY.length)],msg:'太棒了，继续保持〜'}
+  :{img:SAD[Math.floor(Math.random()*SAD.length)],msg:'正确率低于70%〜继续加油哦'};
  document.getElementById('doneInner').innerHTML=
-  '<div class="emoji">'+(acc>=90?'🏆':acc>=70?'👍':'💪')+'</div>'+
-  '<div class="big">答对 '+rightN+' / '+ansN+'</div>'+
-  '<div class="meta">本轮 '+list.length+' 题，已作答 '+ansN+' 题，正确率 '+acc+'%'+(ansN<list.length?' · 未作答的已跳过':'')+'</div>'+
-  '<div class="nav"><button class="next" onclick="goHome()">返回主页</button></div>';
+  '<img class="dmascot" src="'+face.img+'" alt="">'+
+  '<div class="big">'+face.msg+'</div>'+
+  '<div class="score">答对 '+rightN+' / '+ansN+'（'+acc+'%）</div>'+
+  '<div class="meta">本轮客观题 '+ansN+' 题'+(ansN<list.length-shortN?' · 未作答的已跳过':'')+(shortN?' · 另浏览简答类 '+shortN+' 题':'')+'</div>'+
+  '<div class="nav"><button class="ink" onclick="goHome()">返回主页</button></div>';
 }
 </script>
 </body>
@@ -336,10 +358,24 @@ def main():
     ap.add_argument("bank", help="题库 JSON 路径")
     ap.add_argument("-o", "--out", default="选择题刷题.html")
     args = ap.parse_args()
+
     bank = json.load(open(args.bank, encoding="utf-8"))
-    html = TEMPLATE.replace("__BANK__", json.dumps(bank, ensure_ascii=False, separators=(",", ":")))
+    subj = bank[0].get("subject", "default") if bank else "default"
+    key = re.sub(r"\W+", "", subj) or "quiz"
+
+    html = (TEMPLATE
+            .replace("__M_HOME__", GIF)
+            .replace("__M_SAD__", json.dumps(SAD_EMOJI))
+            .replace("__M_HAPPY__", json.dumps(HAPPY_EMOJI))
+            .replace("quiz___SUBJECT___v1", "quiz_" + key + "_v1")
+            .replace("__SUBJECT__", subj)
+            .replace("__N__", str(len(bank)))
+            .replace("__BANK__", json.dumps(bank, ensure_ascii=False, separators=(",", ":"))))
+    leftover = re.findall(r"__[A-Z][A-Z_]*__", html)
+    if leftover:
+        print("警告: 未替换占位符", set(leftover))
     open(args.out, "w", encoding="utf-8").write(html)
-    print("输出:", args.out, "大小: %.2f MB" % (os.path.getsize(args.out) / 1048576))
+    print("输出:", args.out, "| 大小: %.2f MB" % (os.path.getsize(args.out) / 1048576))
 
 
 if __name__ == "__main__":
