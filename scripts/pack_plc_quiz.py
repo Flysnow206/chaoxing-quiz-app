@@ -125,6 +125,7 @@ h2.sec{font-size:16px;margin:18px 4px 8px;font-weight:700}
   <div class="grid">
     <button class="mode main" onclick="start('all')">全部混合<small>__N__ 题连刷</small></button>
     <button class="mode" onclick="start('rand')">随机抽题<small>随机 20</small></button>
+    <button class="mode wide" onclick="start('recite')">📖 背题模式<small>按顺序过一遍 · 题干直接配答案</small></button>
     <button class="mode wide wrong" onclick="start('wrong')">错题重练<small id="wrongHint"></small></button>
   </div>
   <h2 class="sec">按套练习</h2>
@@ -191,12 +192,13 @@ function refreshStats(){
  });
 }
 refreshStats();
-var list=[],cur=0,picked=null,sel=[],rightN=0;
+var list=[],cur=0,picked=null,sel=[],rightN=0,recite=false;
 var RKEY=KEY+':recent';
 function shuffle(a){for(var i=a.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1));var t=a[i];a[i]=a[j];a[j]=t}return a}
 function start(mode){
- list=[];
+ list=[];recite=mode==='recite';
  if(mode==='all')list=BANK.map(function(q){return q.n});
+ else if(mode==='recite')list=BANK.map(function(q){return q.n});
  else if(mode==='rand'){
   var pool=BANK.filter(function(q){return q.type!=='short'}).map(function(q){return q.n});
   var recent=JSON.parse(localStorage.getItem(RKEY)||'[]');
@@ -221,7 +223,8 @@ function start(mode){
  render();
 }
 function goHome(){
- if(!confirm('返回主页？本轮进度（含临时作答记录）将丢失'))return;
+ if(!recite&&!confirm('返回主页？本轮进度（含临时作答记录）将丢失'))return;
+ recite=false;
  document.getElementById('card').classList.remove('show');
  document.getElementById('topbar').classList.remove('show');
  document.getElementById('done').classList.remove('show');
@@ -248,7 +251,7 @@ function showJudge(q,rec){
 }
 function render(){
  var q=byN(list[cur]);picked=null;sel=[];
- var typeTag=q.type==='multi'?' [多选]':q.type==='short'?' ['+(q.tlab||'简答')+']':'';
+ var typeTag=q.type==='multi'?' [多选]':q.type==='short'?' ['+(q.tlab||'简答')+']':recite?' [背]':'';
  document.getElementById('qtag').textContent=q.set+' · 第 '+q.qn+' 题'+typeTag;
  document.getElementById('qcount').textContent=(cur+1)+' / '+list.length;
  document.getElementById('stem').innerHTML=q.stem_html;
@@ -260,15 +263,32 @@ function render(){
   box.appendChild(b);
  });
  var isShort=q.type==='short';
- document.getElementById('submitB').style.display=q.type==='multi'?'block':'none';
- document.getElementById('ansB').style.display=isShort?'block':'none';
- document.getElementById('addWrongB').style.display=isShort?'none':'block';
- var j=document.getElementById('judge');j.className='judge';j.innerHTML='';
- var rec=sess[q.id];
- if(rec){picked='done';showJudge(q,rec)}
- document.getElementById('nextB').textContent=cur===list.length-1?'完成本轮':'下一题';
+ var j=document.getElementById('judge');
+ document.getElementById('submitB').style.display=(!recite&&q.type==='multi')?'block':'none';
+ document.getElementById('ansB').style.display=(recite||isShort)?'none':'block';
+ document.getElementById('addWrongB').style.display=(recite||isShort)?'none':'block';
+ j.className='judge';j.innerHTML='';
+ if(recite){
+  Object.keys(q.options).forEach(function(k){
+   var b=box.querySelector('[data-k="'+k+'"]');
+   b.disabled=true;b.onclick=null;
+   if(sameSet([k],q.answer.split('')))b.classList.add('right');
+  });
+  if(isShort||!Object.keys(q.options).length){
+   j.className='judge show ans';
+   j.innerHTML='<b>参考答案</b>'+(q.answer?'<div class="ana" style="color:var(--ink)">'+q.answer+'</div>':'<div class="ana" style="color:var(--ink)">（页面未提供参考答案）</div>');
+  }else{
+   j.className='judge show ok';
+   j.innerHTML='📖 <b>正确答案：<i style="font-style:normal">'+q.answer+'</i></b>'+(q.analysis?'<div class="ana">解析：'+q.analysis+'</div>':'');
+  }
+ }else{
+  var rec=sess[q.id];
+  if(rec){picked='done';showJudge(q,rec)}
+ }
+ document.getElementById('nextB').textContent=cur===list.length-1?(recite?'完成背题':'完成本轮'):'下一题';
  document.getElementById('prevB').style.visibility=cur===0?'hidden':'visible';
- if(!isShort)updWrongBtn(q);updBar();
+ if(!recite&&!isShort)updWrongBtn(q);
+ updBar();
 }
 function toggleAns(){
  var q=byN(list[cur]),j=document.getElementById('judge'),b=document.getElementById('ansB');
@@ -278,6 +298,7 @@ function toggleAns(){
  b.textContent='收起答案';
 }
 function updBar(){
+ if(recite){document.getElementById('pfill').style.width=(100*(cur+1)/list.length)+'%';return}
  var a=0,tot=0;list.forEach(function(n){var q=byN(n);if(q.type==='short')return;tot++;if(sess[q.id])a++});
  document.getElementById('pfill').style.width=(tot?100*a/tot:100)+'%';
 }
@@ -323,6 +344,7 @@ function showGrid(){
 function closeGrid(){document.getElementById('overlay').classList.remove('show')}
 function next(){
  if(cur===list.length-1){
+  if(recite){goHome();return}
   var un=0;list.forEach(function(n){var q=byN(n);if(q.type==='short')return;if(!sess[q.id])un++});
   if(un>0&&!confirm('还有 '+un+' 题未作答，确定完成本轮？'))return;
   finish();return;
@@ -350,8 +372,8 @@ function finish(){
 }
 </script>
 </body>
-</html>"""
-
+</html>
+"""
 
 def main():
     ap = argparse.ArgumentParser()
